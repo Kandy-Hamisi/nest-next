@@ -1,0 +1,261 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String  @id @default(uuid())
+  email        String  @unique
+  password     String
+  firstName    String?
+  lastName     String?
+  role         Role    @default(USER)
+  refreshToken String?
+
+  //   Relations
+  orders Order[]
+  carts  Cart[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([deletedAt])
+  @@map("users") // table name
+}
+
+model Product {
+  id          String         @id @default(uuid())
+  name        String
+  description String?
+  price       Decimal        @db.Decimal(10, 2)
+  stock       Int            @default(0)
+  sku         String         @unique
+  // imageUrl    String?
+  images      ProductImage[]
+  isActive    Boolean        @default(true)
+
+  // Relations
+  orderItems OrderItem[]
+  cartItems  CartItem[]
+
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  // You cannot delete category if product exists - prevents orphaned products
+
+  //   timestamps
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([sku])
+  @@index([categoryId])
+  @@index([isActive])
+  @@index([deletedAt])
+  @@map("products")
+}
+
+model ProductImage {
+  id        String @id @default(uuid())
+  url       String
+  sortOrder Int    @default(0)
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  // images can be regenerated or reuploaded; no business value in retaining after product removal
+
+  deletedAt DateTime?
+
+  @@index([deletedAt])
+  @@map("product_images")
+}
+
+model Category {
+  id          String  @id @default(uuid())
+  name        String
+  description String?
+  slug        String  @unique
+  imageUrl    String?
+  isActive    Boolean @default(true)
+
+  products Product[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([slug])
+  @@index([isActive])
+  @@index([deletedAt])
+  @@map("categories")
+}
+
+model Order {
+  // Finalized transaction
+  id          String      @id @default(uuid())
+  orderNumber String      @unique @default(cuid())
+  status      OrderStatus
+  totalAmount Decimal     @db.Decimal(10, 2)
+
+  shippingAddress ShippingAddress?
+  orderItems      OrderItem[] // order can have many order items
+  payment         Payment?
+
+  // An order must belong to a user (even guest checkouts usually create a user record)
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  //User dletion shouldn't cascade to orders - orders are financial records
+
+  //   timestamps
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  //   indexes
+  @@index([userId])
+  @@index([orderNumber])
+  @@index([status])
+  @@index([deletedAt])
+  @@map("orders")
+}
+
+model ShippingAddress {
+  id            String @id @default(uuid())
+  fullName      String
+  phone         String
+  city          String
+  pickupStation String
+
+  orderId String @unique
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  // Shipping addresses are part of order history; can't be lost
+
+  deletedAt DateTime?
+
+  @@index([deletedAt])
+  @@map("shipping_address")
+}
+
+model Cart {
+  id    String     @id @default(uuid())
+  items CartItem[]
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // User deletion should remove active cart
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([userId, deletedAt])
+  // prevents race conditions where multiple requests creates simultaneous carts
+  @@index([userId, deletedAt])
+  @@map("carts")
+}
+
+model Payment {
+  id         String    @id @default(uuid())
+  amount     Decimal   @db.Decimal(10, 2)
+  provider   String
+  status     String
+  isVoided   Boolean   @default(false)
+  voidReason String?
+  voidedAt   DateTime?
+  voidedBy   String? // userId of admin who voided it
+  // financial records need to be voided not deleted
+
+  // Relations
+  orderId String @unique
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  // Orders can't be deleted if payment exists - financial integrity
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("payments")
+}
+
+model OrderItem {
+  id       String  @id @default(uuid())
+  quantity Int
+  price    Decimal @db.Decimal(10, 2)
+
+  // snapshot product data at time of purchase
+  productName        String
+  productSku         String
+  productDescription String?
+  // Order is a historical record - must preserve what was actually bought
+  //even if product gets deleted or modified later
+
+  // set product reference optional with setNull
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  //Reason: Product deletion shouldnt break orders. WE keep the snapshot data.
+  // SetNull preserves order history while allowing product cleanup
+
+  orderId String // an orderItem can only have one order
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  //Restrict simply because Order items are the order - can't delete order without handling items first
+
+  //   timestamps
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  //   indexes
+  @@index([orderId])
+  @@index([productId])
+  @@index([deletedAt])
+  @@map("order_items")
+}
+
+model CartItem {
+  id       String @id @default(uuid())
+  quantity Int    @default(1)
+
+  // A cart item must have a product in it
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  // carts are temporary and cannot be audited - if product is deleted cart item can disappear too
+
+  cartId String
+  cart   Cart   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  // Cart state should disappear cleanly - if cart is deleted, its items should disappear with it
+
+  //   timestamps
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  //   indexes
+  @@unique([cartId, productId, deletedAt])
+  @@index([cartId])
+  @@index([productId])
+  @@index([deletedAt])
+  @@map("cart_items")
+}
+
+// enums
+enum Role {
+  USER
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
